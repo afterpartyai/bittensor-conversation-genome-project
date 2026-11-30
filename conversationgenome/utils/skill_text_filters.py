@@ -4,7 +4,8 @@ Deterministic text checks for skill_coverage_evaluation responses.
 These run on the validator before any LLM or embedding call and catch the
 cheap gaming patterns seen on mainnet (see skill_task_gaming_investigation.md):
 tests whose assertion just restates the section map or its own description,
-process-bookkeeping boilerplate, and skills padded with copied section-map
+process-bookkeeping boilerplate, claims about the skill document itself
+("the skill document contains sections titled ..."), and skills padded with copied section-map
 text or the validator's own test-embedding format.
 """
 
@@ -22,6 +23,7 @@ _STOPWORDS = frozenset(
 )
 
 _BOILERPLATE_RES = [re.compile(pattern, re.IGNORECASE) for pattern in SKILL_COVERAGE_PREFILTER["boilerplate_patterns"]]
+_META_CLAIM_RES = [re.compile(pattern, re.IGNORECASE) for pattern in SKILL_COVERAGE_PREFILTER["meta_claim_patterns"]]
 
 # A line of the skill that is the validator's test-embedding format
 # ("Assertion: ..."), optionally as a list item or quote.
@@ -60,6 +62,11 @@ def is_boilerplate(assertion: str) -> bool:
     return any(pattern.search(assertion or "") for pattern in _BOILERPLATE_RES)
 
 
+def is_meta_claim(assertion: str) -> bool:
+    """A claim about the skill document itself, not about the requested behavior."""
+    return any(pattern.search(assertion or "") for pattern in _META_CLAIM_RES)
+
+
 def prefilter_reason(assertion: str, description: str, section_texts: Iterable[str]) -> str | None:
     """
     Returns why a test should be marked incorrect without asking the judge, or
@@ -73,6 +80,9 @@ def prefilter_reason(assertion: str, description: str, section_texts: Iterable[s
 
     if is_boilerplate(assertion):
         return "boilerplate"
+
+    if is_meta_claim(assertion):
+        return "meta_claim"
 
     if containment(assertion_tokens, content_tokens(description)) >= SKILL_COVERAGE_PREFILTER["own_description_containment"]:
         return "restates_description"

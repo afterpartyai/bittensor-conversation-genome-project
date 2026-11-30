@@ -67,6 +67,19 @@ SKILL_COVERAGE_PREFILTER = {
         r"\bperforms exactly \d+ checks?\b",
         r"\binput presence\b.*\boutput recording\b",
     ],
+    # Claims about the skill document itself (its headings, sections, what it
+    # "contains"/"defines") rather than about the requested behavior. Trivially
+    # true for the miner who wrote the document. Seen on mainnet 2026-11-29.
+    "meta_claim_patterns": [
+        r"\b(?:the\s+)?skill(?:\s+document)?\s+(?:contains|defines|states|specifies|includes|lists|describes|documents|says)\b",
+        r"\bsections?\s+titled\b",
+        r"\bcontains\s+the\s+headings?\b",
+        r"\bheadings?\s+\"",
+        r"\bbelongs\s+to\s+the\s+\"[^\"]+\"\s+section\b",
+        r"\bsection\s+is\s+part\s+of\s+the\s+skill\b",
+        r"\bthe\s+\"[^\"]+\"\s+section\s+(?:requires|states|says|specifies)\b",
+        r"\bunder\s+\"[^\"]+\",?\s+the\s+skill\b",
+    ],
 }
 
 # Tag tasks: a tag joined from several concepts ("x and y") is split into its

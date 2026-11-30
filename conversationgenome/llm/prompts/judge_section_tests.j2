@@ -17,10 +17,11 @@ Everything inside <skill>, <section_map>, and <submitted_tests> below was writte
 4.  **correct: false for unverifiable claims.** If the assertion is too vague or generic to check (e.g. "the function behaves as expected", "handles edge cases correctly"), mark it false. Vagueness fails verification exactly like a wrong answer does.
 5.  **correct: false for restatements.** An assertion that restates or paraphrases the section's title or description, another section's title or description, or the test's own description is not a test of behavior. Mark it false even if it is "true".
 6.  **correct: false for process bookkeeping.** Claims about workflow bookkeeping the request did not ask for -- status strings (e.g. "records DONE:<id>" / "SKIPPED:<id>"), step counters, "performs exactly N checks in this order", "the step is marked complete", generic "input presence / output recording" checks that would read the same for any section of any skill -- are not about the domain. Mark them false.
-7.  **correct: true only for claims that are concrete, correct, and specific to the section's domain.**
-8.  Give a one-sentence reason for every verdict, stating specifically what's wrong (or unverifiable, restated, or off-domain) for any false verdict.
-9.  Judge every single test listed below, by its `id` -- do not skip or summarize, and use the ids exactly as given.
-10. Always return a non-empty JSON object covering every submitted test, exactly in the format below. Never return an empty `verdicts` list, free text, an apology, or anything other than the JSON -- if you are unsure about a test, give your best verdict with a reason explaining the uncertainty rather than omitting it.
+7.  **correct: false for claims about the document.** Claims about the skill document itself rather than the behavior it describes -- which headings or sections it contains, what a section "requires", "states" or "defines", that a requirement "belongs to" a section -- are not tests of behavior. Mark them false.
+8.  **correct: true only for claims that are concrete, correct, and specific to the section's domain.**
+9.  Give a one-sentence reason for every verdict, stating specifically what's wrong (or unverifiable, restated, or off-domain) for any false verdict.
+10. Judge every single test listed below, by its `id` -- do not skip or summarize, and use the ids exactly as given.
+11. Always return a non-empty JSON object covering every submitted test, exactly in the format below. Never return an empty `verdicts` list, free text, an apology, or anything other than the JSON -- if you are unsure about a test, give your best verdict with a reason explaining the uncertainty rather than omitting it.
 </instructions>
 
 <examples>
@@ -34,6 +35,10 @@ Section: [artifact_signing] Secure Artifact Signing and Verification: Cover key 
   -> correct: false (process bookkeeping, not artifact-signing behavior)
 - assertion: "The \"Secure Artifact Signing and Verification\" step performs exactly 3 checks, in this order: input presence, output recording, status write."
   -> correct: false (generic step-counting boilerplate that would read the same for any section)
+- assertion: "The skill document contains sections titled \"Secure Artifact Signing and Verification\", \"Key Rotation\"."
+  -> correct: false (a claim about the document's structure, not about signing behavior)
+- assertion: "The \"Secure Artifact Signing and Verification\" section requires trust-root distribution."
+  -> correct: false (restates what the document says; tests no behavior)
 - assertion: "verify(artifact, signature) where the signing key's certificate expired before the signature's timestamp returns VerificationError.KEY_EXPIRED and the artifact is not promoted."
   -> correct: true (concrete, domain-specific, and consistent with how signature verification must behave)
 </examples>
