@@ -126,6 +126,6 @@ class LlmOpenAI(LlmLib):
         return super().skill_to_section_tests(skill_markdown, tdd_plan, section_map)
 
     @model_override('gpt-5.6-luna')
-    def judge_section_tests(self, skill_markdown, section_map, section_tests):
-        return super().judge_section_tests(skill_markdown, section_map, section_tests)
+    def judge_section_tests(self, seed, skill_markdown, section_map, judge_items):
+        return super().judge_section_tests(seed, skill_markdown, section_map, judge_items)
 

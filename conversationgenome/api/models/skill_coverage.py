@@ -27,7 +27,9 @@ class SectionTestsResult(BaseModel):
 
 class SkillBundleResult(BaseModel):
     skill: str
-    tdd_plan: str
+    # No longer part of the miner output: validators never scored it. Kept
+    # optional so older callers that still pass it don't break.
+    tdd_plan: str = ""
     section_tests: Dict[str, List[SectionTestCase]]
     success: bool
 
@@ -38,11 +40,14 @@ class SkillCoverageMetadata(BaseModel):
 
 
 class AssertionVerdict(BaseModel):
-    name: str
+    # Validator-assigned test id ("t0", "t1", ...), never the miner-supplied
+    # test name: names are miner-controlled and need not be unique, so keying
+    # verdicts by name let one verdict apply to several tests.
+    id: str
     correct: bool
     reason: str = ""
 
 
 class AssertionJudgeResult(BaseModel):
-    verdicts: Dict[str, List[AssertionVerdict]]
+    verdicts: List[AssertionVerdict]
     success: bool

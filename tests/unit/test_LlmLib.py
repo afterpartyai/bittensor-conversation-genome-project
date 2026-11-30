@@ -224,3 +224,23 @@ def test_conversation_to_metadata_coding(mock_llm):
         assert isinstance(result, RawMetadata)
         assert result.tags == ["python", "machine learning", "pytorch"]
         mock_prompt_mgr.assert_called_once()
+
+
+def test_validate_tag_set_keeps_first_tags_in_order(mock_llm):
+    # Deterministic cap: the first MAX_VALIDATED_TAGS tags, in miner order
+    # (this used to be a random sample).
+    from conversationgenome.llm.LlmLib import MAX_VALIDATED_TAGS
+
+    tags = [f"tag{i:02d}" for i in range(MAX_VALIDATED_TAGS + 10)]
+    with patch('conversationgenome.llm.prompt_manager.prompt_manager.validate_tags_prompt') as mock_prompt_mgr:
+        mock_prompt_mgr.return_value = "prompt"
+        mock_llm.basic_prompt_responses = {"prompt": "good english keywords: " + ", ".join(tags) + "\nmalformed: none"}
+
+        mock_llm.validate_tag_set(tags)
+
+        sent = mock_prompt_mgr.call_args.args[0]
+        assert sent == tags[:MAX_VALIDATED_TAGS]
+
+
+def test_get_clean_tag_set_preserves_order():
+    assert Utils.get_clean_tag_set(["Zeta", "alpha", "zeta", "Mid"]) == ["zeta", "alpha", "mid"]

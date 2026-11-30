@@ -95,9 +95,11 @@ async def test_given_no_miner_vector_then_scores_should_not_be_zero():
 
 
 @pytest.mark.asyncio
-async def test_calc_scores_max_scored_tags_limit():
+async def test_calc_scores_max_scored_tags_limit(monkeypatch):
     evaluator = GroundTruthTagSimilarityScoringMechanism()
-    GroundTruthTagSimilarityScoringMechanism.max_scored_tags = 2
+    # monkeypatch restores the class attribute; setting it directly leaked
+    # max_scored_tags = 2 into every later test.
+    monkeypatch.setattr(GroundTruthTagSimilarityScoringMechanism, "max_scored_tags", 2)
 
     full_convo_tags = ["a", "b", "c"]
     miner_tags = ["a", "b", "c", "d", "e"]
@@ -110,8 +112,8 @@ async def test_calc_scores_max_scored_tags_limit():
 
     scores, scores_both, scores_unique, diff = await evaluator._calc_scores(full_convo_metadata, full_conversation_neighborhood, miner_result)
 
-    # Only first max_scored_tags tags should be scored
-    assert len(scores) == evaluator.max_scored_tags + 1
+    # Exactly the first max_scored_tags tags, in the miner's order, are scored
+    assert len(scores) == evaluator.max_scored_tags
 
 
 @pytest.mark.asyncio

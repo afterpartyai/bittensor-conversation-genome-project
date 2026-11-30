@@ -13,6 +13,7 @@ from conversationgenome.utils.Utils import Utils
 
 
 class GroundTruthTagSimilarityScoringMechanism(ScoringMechanism):
+    name: ClassVar[str] = "ground_truth_tag_similarity_scoring"
     min_tags: int = 3
     max_scored_tags: ClassVar[int] = 20
     verbose: ClassVar[bool] = False
@@ -65,7 +66,18 @@ class GroundTruthTagSimilarityScoringMechanism(ScoringMechanism):
         miner_result = miner_response[0]
         if not self._has_enough_tags(miner_result, idx):
             zero_score_mask[idx] = 0
-            return {"uuid": uuid, "hotkey": hotkey, "adjustedScore": 0.0, "final_miner_score": 0.0}
+            # A real (if bad) outcome, not a scoring failure: report it.
+            num_tags = len(miner_result['tags']) if isinstance(miner_result, dict) and isinstance(miner_result.get('tags'), list) else 0
+            return {
+                "uuid": uuid,
+                "hotkey": hotkey,
+                "adjustedScore": 0.0,
+                "final_miner_score": 0.0,
+                "scored": True,
+                "scoring_mechanism": self.name,
+                "penalties": [],
+                "components": self._components(self._calculate_stats([], []), num_tags, 0),
+            }
 
         try:
             results = await self._calc_scores(
@@ -87,12 +99,14 @@ class GroundTruthTagSimilarityScoringMechanism(ScoringMechanism):
         unique_tags = diff['unique_2']
         total_tag_count = len(both_tags) + len(unique_tags)
 
+        applied_penalties = []
         final_miner_score = await self._calculate_penalty(
             adjusted_score,
             total_tag_count,
             len(unique_tags),
             stats['min_score'],
             stats['max_score'],
+            applied=applied_penalties,
         )
 
         bt.logging.debug(
@@ -105,6 +119,21 @@ class GroundTruthTagSimilarityScoringMechanism(ScoringMechanism):
             "hotkey": hotkey,
             "adjustedScore": adjusted_score,
             "final_miner_score": final_miner_score,
+            "scored": True,
+            "scoring_mechanism": self.name,
+            "penalties": applied_penalties,
+            "components": self._components(stats, total_tag_count, len(unique_tags)),
+        }
+
+    def _components(self, stats, num_tags, num_unique_tags):
+        """Per-response numbers reported to the API alongside the score."""
+        return {
+            "top_3_mean": Utils.safe_value(stats['top_3_mean']),
+            "median_score": Utils.safe_value(stats['median_score']),
+            "mean_score": Utils.safe_value(stats['mean_score']),
+            "max_score": Utils.safe_value(stats['max_score']),
+            "num_tags": int(num_tags),
+            "num_unique_tags": int(num_unique_tags),
         }
 
     def _has_enough_tags(self, miner_result, idx):
@@ -183,17 +212,21 @@ class GroundTruthTagSimilarityScoringMechanism(ScoringMechanism):
         full_convo_tags = full_convo_metadata.tags
         tags = miner_result["tags"]
         tag_vector_dict = miner_result["vectors"]
+        # Optional, set by bundles that split compound tags ("x and y"):
+        # {tag: [part_vector, ...]}. Such a tag scores as its weakest part.
+        compound_part_vectors = miner_result.get("compound_part_vectors") or {}
 
         scores = []
         scores_both = []
         scores_unique = []
 
-        # Remove duplicate tags
-        tag_set = list(set(tags))
+        # Remove duplicate tags, keeping the miner's order so the scored
+        # subset is deterministic (iterating a set was not).
+        tag_set = list(dict.fromkeys(tags))
         diff = Utils.compare_arrays(full_convo_tags, tag_set)
 
         for idx, tag in enumerate(tag_set):
-            if idx > self.max_scored_tags:
+            if idx >= self.max_scored_tags:
                 bt.logging.debug(f"WARNING 638871: Total tag count ({len(tag_set)}) is greater than max_scored_tags. Only {self.max_scored_tags} will be scored")
                 break
 
@@ -214,6 +247,14 @@ class GroundTruthTagSimilarityScoringMechanism(ScoringMechanism):
 
             tag_vectors = tag_vector_dict[tag]['vectors']
             score = self._score_vector_similarity(full_conversation_neighborhood, tag_vectors, tag)
+            part_vectors = compound_part_vectors.get(tag)
+            if part_vectors:
+                part_scores = [
+                    self._score_vector_similarity(full_conversation_neighborhood, np.array(part_vector), tag)
+                    if part_vector is not None and len(part_vector) else 0
+                    for part_vector in part_vectors
+                ]
+                score = min([score] + part_scores)
             scores.append(score)
 
             if is_unique:
@@ -225,34 +266,45 @@ class GroundTruthTagSimilarityScoringMechanism(ScoringMechanism):
 
         return (scores, scores_both, scores_unique, diff)
 
-    async def _calculate_penalty(self, score, num_tags, num_unique_tags, min_score, max_score):
+    async def _calculate_penalty(self, score, num_tags, num_unique_tags, min_score, max_score, applied=None):
+        """
+        Returns the score after penalties. When `applied` is a list, the
+        PENALTIES keys that were applied are appended to it.
+        """
+        applied = applied if applied is not None else []
         final_score = score
         num_both_tags = num_tags - num_unique_tags
 
         # No both tags. Penalize.
         if num_both_tags == 0:
             bt.logging.debug("!!PENALTY: No BOTH tags")
+            applied.append("no_both_tags")
             final_score *= PENALTIES["no_both_tags"]["penalty"]
 
         # All junk tags. Penalize
         if max_score < PENALTIES["all_junk_tags"]["threshold"]:
             bt.logging.debug(f"!!PENALTY: max_score < {PENALTIES['all_junk_tags']['threshold']} -- all junk tags")
+            applied.append("all_junk_tags")
             final_score *= PENALTIES["all_junk_tags"]["penalty"]
 
         # Very few tags. Penalize.
         if num_tags < PENALTIES["too_few_tags"]["threshold"]:
             bt.logging.debug(f"!!PENALTY: < {PENALTIES['too_few_tags']['threshold']} TOTAL tags")
+            applied.append("too_few_tags")
             final_score *= PENALTIES["too_few_tags"]["penalty"]
 
         # no unique tags. Penalize
         if num_unique_tags < 1:
             bt.logging.debug("!!PENALTY: less than 1 unique tag")
+            applied.append("num_unique_tags")
             final_score *= PENALTIES["num_unique_tags"]["less_than_1"]["penalty"]
         elif num_unique_tags < 2:
             bt.logging.debug("!!PENALTY: less than 2 unique tags")
+            applied.append("num_unique_tags")
             final_score *= PENALTIES["num_unique_tags"]["less_than_2"]["penalty"]
         elif num_unique_tags < 3:
             bt.logging.debug("!!PENALTY: less than 3 unique tags")
+            applied.append("num_unique_tags")
             final_score *= PENALTIES["num_unique_tags"]["less_than_3"]["penalty"]
 
         return final_score
