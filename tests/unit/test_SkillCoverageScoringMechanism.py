@@ -318,3 +318,67 @@ def test_cosine_similarity_handles_zero_vectors():
     mechanism = SkillCoverageScoringMechanism()
     assert mechanism._cosine_similarity([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]) == 0.0
     assert mechanism._cosine_similarity(None, [1.0, 0.0, 0.0]) == 0.0
+
+
+# ─── score reporting (penalties + components for the API) ────────────────
+@pytest.mark.asyncio
+async def test_evaluate_reports_penalties_and_components(monkeypatch):
+    monkeypatch.setattr("conversationgenome.scoring_mechanism.SkillCoverageScoringMechanism.bt.logging", DummyLogging)
+    task_bundle = DummyTaskBundle(DummyMetadata(_section_vectors()))
+
+    def test(name, vector, correct, source="judge"):
+        entry = _make_test(name, "d", vector, judged_correct=correct)
+        entry["verdict_source"] = source
+        return entry
+
+    miner_result = {
+        "skill_vector": [1.0, 0.0, 0.0],
+        "test_vectors": {
+            # Only 1 of 4 correct -> low_assertion_accuracy; 4 tests -> too_few_tests.
+            "s1": [test("t1", [1.0, 0.0, 0.0], True), test("t2", [0.0, 0.0, 1.0], False, "prefilter:boilerplate")],
+            "s2": [test("t3", [0.0, 1.0, 0.0], False), test("t4", [0.0, 0.6, 0.8], False)],
+        },
+    }
+    final_scores, _ = await SkillCoverageScoringMechanism().evaluate(task_bundle, [DummyResponse([miner_result], DummyAxon("u", "hk"))])
+    entry = final_scores[0]
+
+    assert entry["scored"] is True
+    assert entry["scoring_mechanism"] == "skill_coverage_scoring"
+    assert entry["penalties"] == ["too_few_tests", "low_assertion_accuracy"]
+    components = entry["components"]
+    assert components["tests_total"] == 4
+    assert components["tests_judged"] == 4
+    assert components["tests_judged_correct"] == 1
+    assert components["section_scores"] == {"s1": pytest.approx(1.0), "s2": 0.0}
+    assert components["section_coverage"] == pytest.approx(0.5)
+    assert components["skill_coverage"] == pytest.approx(1.0)
+
+
+@pytest.mark.asyncio
+async def test_evaluate_reports_too_few_tests_as_scored_zero(monkeypatch):
+    monkeypatch.setattr("conversationgenome.scoring_mechanism.SkillCoverageScoringMechanism.bt.logging", DummyLogging)
+    task_bundle = DummyTaskBundle(DummyMetadata(_section_vectors()))
+    miner_result = {"skill_vector": [1.0, 0.0, 0.0], "test_vectors": {"s1": [_make_test("t1", "d", [1.0, 0.0, 0.0])]}}
+
+    final_scores, _ = await SkillCoverageScoringMechanism().evaluate(task_bundle, [DummyResponse([miner_result], DummyAxon("u", "hk"))])
+
+    assert final_scores[0]["scored"] is True
+    assert final_scores[0]["final_miner_score"] == 0.0
+    assert final_scores[0]["components"]["tests_total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_evaluate_empty_output_is_not_marked_scored(monkeypatch):
+    monkeypatch.setattr("conversationgenome.scoring_mechanism.SkillCoverageScoringMechanism.bt.logging", DummyLogging)
+    task_bundle = DummyTaskBundle(DummyMetadata(_section_vectors()))
+
+    final_scores, _ = await SkillCoverageScoringMechanism().evaluate(task_bundle, [DummyResponse(None, DummyAxon("u", "hk"))])
+
+    assert "scored" not in final_scores[0]
+
+
+def test_calculate_penalty_reports_no_sections_addressed():
+    applied = []
+    score = SkillCoverageScoringMechanism()._calculate_penalty(1.0, total_tests=5, sections_addressed=0, test_vectors={}, applied=applied)
+    assert score == 0.0
+    assert applied == ["no_sections_addressed"]

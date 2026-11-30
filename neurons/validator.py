@@ -35,6 +35,7 @@ from conversationgenome.task.Task import Task
 from conversationgenome.task_bundle.TaskBundle import TaskBundle
 from conversationgenome.utils.Utils import Utils
 from conversationgenome.validator.evaluator import Evaluator
+from conversationgenome.validator.score_report import attach_scores
 from conversationgenome.validator.ValidatorLib import ValidatorLib
 
 
@@ -397,6 +398,12 @@ class Validator(BaseValidatorNeuron):
                 bt.logging.info(f"Final status codes: {self.final_status_codes}")
 
                 if final_scores:
+                    try:
+                        attach_scores(pending_uploads, task.guid, final_scores)
+                    except Exception as e:
+                        # Reporting only: never let it block weight updates.
+                        bt.logging.error(f"ERROR 2294377 -- attaching scores to uploads failed for task {task.guid}: {e}")
+
                     for idx, score in enumerate(final_scores):
                         if self.verbose:
                             bt.logging.info(f"score {score}")

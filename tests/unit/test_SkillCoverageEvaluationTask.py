@@ -70,7 +70,8 @@ async def test_mine_returns_skill_plan_and_section_tests(monkeypatch):
         result = await task.mine()
 
     assert result["skill"] == "# Slugify Text\n\nSteps..."
-    assert result["tdd_plan"] == "Verify each stage independently."
+    # tdd_plan is an internal step of the chain, not part of the output.
+    assert "tdd_plan" not in result
     assert result["section_tests"]["s1"] == [{"name": "test_lowercases", "description": "slugify lowercases input", "assertion": "slugify('Hello World') == 'hello-world'"}]
     assert result["section_tests"]["s2"] == [{"name": "test_empty_input", "description": "slugify handles empty input", "assertion": "slugify('') == 'n-a'"}]
 
@@ -91,7 +92,7 @@ async def test_mine_handles_no_skill_returned(monkeypatch):
     with patch("conversationgenome.task.SkillCoverageEvaluationTask.get_llm_backend", return_value=mock_llml):
         result = await task.mine()
 
-    assert result == {"skill": "", "tdd_plan": "", "section_tests": {}}
+    assert result == {"skill": "", "section_tests": {}}
     mock_llml.skill_to_tdd_plan.assert_not_called()
     mock_llml.skill_to_section_tests.assert_not_called()
 
@@ -107,7 +108,7 @@ async def test_mine_handles_no_tdd_plan_returned(monkeypatch):
     with patch("conversationgenome.task.SkillCoverageEvaluationTask.get_llm_backend", return_value=mock_llml):
         result = await task.mine()
 
-    assert result == {"skill": "# Slugify Text", "tdd_plan": "", "section_tests": {}}
+    assert result == {"skill": "# Slugify Text", "section_tests": {}}
     mock_llml.skill_to_section_tests.assert_not_called()
 
 
@@ -123,7 +124,7 @@ async def test_mine_handles_no_section_tests_returned(monkeypatch):
     with patch("conversationgenome.task.SkillCoverageEvaluationTask.get_llm_backend", return_value=mock_llml):
         result = await task.mine()
 
-    assert result == {"skill": "# Slugify Text", "tdd_plan": "Plan text", "section_tests": {}}
+    assert result == {"skill": "# Slugify Text", "section_tests": {}}
 
 
 @pytest.mark.asyncio
@@ -146,7 +147,6 @@ async def test_mine_fast_mode_returns_skill_plan_and_section_tests(monkeypatch):
     mock_llml = MagicMock()
     mock_llml.skill_request_to_skill_bundle = Mock(return_value=SkillBundleResult(
         skill="# Slugify Text\n\nSteps...",
-        tdd_plan="Verify each stage independently.",
         section_tests={
             "s1": [SectionTestCase(name="test_lowercases", description="slugify lowercases input", assertion="slugify('Hello World') == 'hello-world'")],
             "s2": [SectionTestCase(name="test_empty_input", description="slugify handles empty input", assertion="slugify('') == 'n-a'")],
@@ -158,7 +158,8 @@ async def test_mine_fast_mode_returns_skill_plan_and_section_tests(monkeypatch):
         result = await task.mine()
 
     assert result["skill"] == "# Slugify Text\n\nSteps..."
-    assert result["tdd_plan"] == "Verify each stage independently."
+    # tdd_plan is an internal step of the chain, not part of the output.
+    assert "tdd_plan" not in result
     assert result["section_tests"]["s1"] == [{"name": "test_lowercases", "description": "slugify lowercases input", "assertion": "slugify('Hello World') == 'hello-world'"}]
     assert result["section_tests"]["s2"] == [{"name": "test_empty_input", "description": "slugify handles empty input", "assertion": "slugify('') == 'n-a'"}]
 
@@ -179,7 +180,7 @@ async def test_mine_fast_mode_handles_no_bundle_returned(monkeypatch):
     with patch("conversationgenome.task.SkillCoverageEvaluationTask.get_llm_backend", return_value=mock_llml):
         result = await task.mine()
 
-    assert result == {"skill": "", "tdd_plan": "", "section_tests": {}}
+    assert result == {"skill": "", "section_tests": {}}
 
 
 def test_fast_mode_defaults_to_true():

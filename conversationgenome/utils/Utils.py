@@ -274,7 +274,9 @@ class Utils:
     @staticmethod
     def get_clean_tag_set(tags):
         try:
-            cleanTags = set()
+            # dict keeps first-seen order, so callers that truncate the
+            # result get the same subset on every validator.
+            cleanTags = {}
 
             for tag in tags:
                 safeTag = Utils.get_safe_tag(tag)
@@ -282,7 +284,7 @@ class Utils:
                 if len(safeTag) < 3 or len(safeTag) > 64:
                     continue
 
-                cleanTags.add(safeTag)
+                cleanTags[safeTag] = None
 
             return list(cleanTags)
         except Exception as e:

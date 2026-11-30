@@ -90,10 +90,10 @@ class PromptManager:
             raise ValueError("skill_markdown cannot be empty.")
         return self._get("skill_to_section_tests.j2", skill_markdown=skill_markdown, tdd_plan=tdd_plan, section_map_text=section_map_text)
 
-    def judge_section_tests_prompt(self, skill_markdown: str, section_map_text: str, section_tests_text: str) -> str:
+    def judge_section_tests_prompt(self, seed: str, skill_markdown: str, section_map_text: str, section_tests_text: str) -> str:
         if not skill_markdown.strip():
             raise ValueError("skill_markdown cannot be empty.")
-        return self._get("judge_section_tests.j2", skill_markdown=skill_markdown, section_map_text=section_map_text, section_tests_text=section_tests_text)
+        return self._get("judge_section_tests.j2", seed=seed or "", skill_markdown=skill_markdown, section_map_text=section_map_text, section_tests_text=section_tests_text)
 
     def enrichment_to_metadata_prompt(self, enrichment_content: str) -> str:
         if not enrichment_content.strip():

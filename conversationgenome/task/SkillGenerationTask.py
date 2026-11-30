@@ -38,8 +38,12 @@ class SkillGenerationTask(Task):
                 if result and result.tags:
                     all_tags.append(result.tags)
 
-            # Combine all tags from the skill content
-            if all_tags:
+            # The window holds a single skill, so there is normally one tag set
+            # and nothing to combine. (combine_metadata_tags uses a prompt for
+            # merging named-entity sets, which distorts skill tags.)
+            if len(all_tags) == 1:
+                output = {"tags": all_tags[0], "vectors": None}
+            elif all_tags:
                 combined_result = llml.combine_metadata_tags(all_tags, generateEmbeddings=False)
                 output = {"tags": combined_result.tags if combined_result else [], "vectors": combined_result.vectors if combined_result else None}
             else:

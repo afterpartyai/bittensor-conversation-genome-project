@@ -5,6 +5,6 @@ from conversationgenome.scoring_mechanism.GroundTruthTagSimilarityScoringMechani
 
 class NoPenaltyGroundTruthTagSimilarityScoringMechanism(GroundTruthTagSimilarityScoringMechanism):
     # We skip the penalty for some task types (like NER)
-    async def _calculate_penalty(self, score, num_tags, num_unique_tags, min_score, max_score):
+    async def _calculate_penalty(self, score, num_tags, num_unique_tags, min_score, max_score, applied=None):
         bt.logging.debug('Skipping penalty evaluation')
         return score

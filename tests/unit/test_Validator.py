@@ -657,6 +657,45 @@ async def test_miner_uploads_use_their_bundles_batch_number(bare_validator, fake
         assert upload["batch_number"] == gt_batch[upload["task_bundle_id"]]
 
 
+
+@pytest.mark.asyncio
+async def test_miner_uploads_carry_scores_matched_by_hotkey(bare_validator, fake_libs):
+    bundle = MockTaskBundle(guid="bundle-1", num_tasks=2)
+
+    async def scored_evaluate(miner_responses):
+        hotkeys = [response.axon.hotkey for response in miner_responses]
+        # Deliberately reversed relative to the responses, and the last
+        # response's scoring "failed" (no scored flag): it must get no score.
+        scores = []
+        for position, hotkey in enumerate(reversed(hotkeys)):
+            entry = {"hotkey": hotkey, "adjustedScore": 0.5, "final_miner_score": 0.1 * (position + 1)}
+            if hotkey != hotkeys[-1]:
+                entry.update({"scored": True, "scoring_mechanism": "skill_coverage_scoring", "penalties": [], "components": {"tests_total": 3}})
+            scores.append(entry)
+        return scores, [entry["final_miner_score"] for entry in scores]
+
+    bundle.evaluate = scored_evaluate
+    put_calls = _wire_deferred_upload_test(bare_validator, fake_libs, [bundle])
+
+    result = await bare_validator.forward(test_mode=True)
+    assert result is True
+
+    validator_puts = [k for k in put_calls if k["neuron_type"] == "validator"]
+    assert validator_puts and all("score" not in k["data"] for k in validator_puts)
+
+    miner_puts = [k for k in put_calls if k["neuron_type"] == "miner"]
+    assert miner_puts
+    scored_puts = [k for k in miner_puts if "score" in k["data"]]
+    unscored_puts = [k for k in miner_puts if "score" not in k["data"]]
+    assert scored_puts and unscored_puts
+    for upload in scored_puts:
+        score = upload["data"]["score"]
+        assert score["schema_version"] == 1
+        assert score["scoring_mechanism"] == "skill_coverage_scoring"
+        assert score["components"] == {"tests_total": 3}
+        assert "result" in upload["data"] and "task" in upload["data"]
+
+
 def test_get_burn_uid(bare_validator):
     """Ensure `get_burn_uid` queries the subnet owner hotkey and resolves its UID."""
     v = bare_validator

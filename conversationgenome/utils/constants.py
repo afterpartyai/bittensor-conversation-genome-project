@@ -26,6 +26,10 @@ PENALTIES = {
         },
     },
     # skill_coverage_evaluation penalties
+    # No scored section got a judged-correct test: score is zeroed.
+    "no_sections_addressed": {
+        "penalty": 0.0,
+    },
     "too_few_tests": {
         "threshold": 5,
         "penalty": 0.5,
@@ -45,3 +49,27 @@ PENALTIES = {
         "penalty": 0.6,
     },
 }
+
+# skill_coverage_evaluation: deterministic pre-filter applied before the LLM
+# judge. A test caught here is marked judged_correct=False without being sent
+# to the judge. Thresholds are token-containment ratios: the share of the
+# assertion's content words that also appear in the reference text.
+SKILL_COVERAGE_PREFILTER = {
+    # Assertion restates a section-map entry ("<title>: <description>").
+    "section_text_containment": 0.6,
+    # Assertion restates the test's own description.
+    "own_description_containment": 0.8,
+    # Process-bookkeeping boilerplate invented to be trivially "verifiable"
+    # against the miner's own document, regardless of the requested domain.
+    "boilerplate_patterns": [
+        r"\b(?:DONE|SKIPPED):[A-Za-z0-9_]+",
+        r"\bstatus[- ]string\b",
+        r"\bperforms exactly \d+ checks?\b",
+        r"\binput presence\b.*\boutput recording\b",
+    ],
+}
+
+# Tag tasks: a tag joined from several concepts ("x and y") is split into its
+# parts and scored as the weakest part, so combining ground-truth concepts
+# no longer lands closer to the ground-truth centroid than either part alone.
+COMPOUND_TAG_SPLIT_PATTERN = r"\s+(?:and|&|\+)\s+|\s*&\s*|\s*/\s*"

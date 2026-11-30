@@ -1,7 +1,6 @@
 from abc import ABC, abstractmethod
 import functools
 import json
-import random
 from typing import List
 
 from conversationgenome.api.models.conversation import Conversation
@@ -12,19 +11,26 @@ from conversationgenome.llm.prompt_manager import prompt_manager
 from conversationgenome.utils.Utils import Utils
 
 
+# Most tags a miner response can have scored; extra tags are dropped in order.
+MAX_VALIDATED_TAGS = 20
+
+
 def _format_section_map(section_map: List[SectionMapEntry]) -> str:
     return "\n".join(f"- [{section.section_id}] {section.title}: {section.description}" for section in section_map)
 
 
-def _format_section_tests(section_tests: dict) -> str:
+def _format_section_tests(judge_items: List[dict]) -> str:
+    """
+    `judge_items` is a list of {"id", "section_id", "name", "description",
+    "assertion"} dicts, where "id" is assigned by the validator.
+    """
     lines = []
-    for section_id, tests in section_tests.items():
-        lines.append(f"[{section_id}]")
-        for test in tests:
-            name = test.get('name', '') if isinstance(test, dict) else getattr(test, 'name', '')
-            description = test.get('description', '') if isinstance(test, dict) else getattr(test, 'description', '')
-            assertion = test.get('assertion', '') if isinstance(test, dict) else getattr(test, 'assertion', '')
-            lines.append(f"  - {name}: {description} | Assertion: {assertion}")
+    for item in judge_items:
+        lines.append(
+            f"- id={item.get('id', '')} section={item.get('section_id', '')} name={item.get('name', '')}\n"
+            f"  description: {item.get('description', '')}\n"
+            f"  assertion: {item.get('assertion', '')}"
+        )
     return "\n".join(lines)
 
 class LlmLib(ABC):
@@ -198,10 +204,10 @@ class LlmLib(ABC):
         if not tags:
             return None
         
-        clean_tag_list = Utils.get_clean_tag_set(tags)
-        if len(clean_tag_list) >= 20:
-            random_indices = random.sample(range(len(clean_tag_list)), 20)
-            clean_tag_list = [clean_tag_list[i] for i in random_indices]
+        # Keep the miner's first MAX_VALIDATED_TAGS tags, in their order. This
+        # used to be a random sample, so padding past the cap bought lottery
+        # tickets and different validators scored different subsets.
+        clean_tag_list = Utils.get_clean_tag_set(tags)[:MAX_VALIDATED_TAGS]
         clean_tag_list = [tag[:50] for tag in clean_tag_list]
         prompt = prompt_manager.validate_tags_prompt(clean_tag_list)
         response_content = self.basic_prompt(prompt)
@@ -219,11 +225,7 @@ class LlmLib(ABC):
 
     def validate_named_entities_tag_set(self, tags: List[str]) -> List[str] | None:
         # Only perform a basic filtering for named_entities
-        clean_tag_list = Utils.get_clean_tag_set(tags)
-        if len(clean_tag_list) >= 20:
-            random_indices = random.sample(range(len(clean_tag_list)), 20)
-            clean_tag_list = [clean_tag_list[i] for i in random_indices]
-        return clean_tag_list
+        return Utils.get_clean_tag_set(tags)[:MAX_VALIDATED_TAGS]
 
     def website_to_metadata(self, website_content: str, generateEmbeddings=False, input_categories=None) -> RawMetadata|None:
         if input_categories and 'coding' in input_categories:
@@ -291,7 +293,7 @@ class LlmLib(ABC):
     def skill_request_to_skill_bundle(self, seed: str, section_map: List[SectionMapEntry]) -> SkillBundleResult|None:
         """
         Fast-path alternative to the skill_request_to_skill -> skill_to_tdd_plan ->
-        skill_to_section_tests chain: produces skill + tdd_plan + section_tests in
+        skill_to_section_tests chain: produces skill + section_tests in
         a single LLM call instead of three sequential ones. Roughly 3x fewer round
         trips, at the cost of quality
         """
@@ -304,7 +306,6 @@ class LlmLib(ABC):
         try:
             parsed = json.loads(response_content)
             skill = parsed.get("skill", "")
-            tdd_plan = parsed.get("tdd_plan", "")
             section_tests = {
                 section_id: [SectionTestCase(**test) for test in tests]
                 for section_id, tests in parsed.get("section_tests", {}).items()
@@ -313,11 +314,11 @@ class LlmLib(ABC):
             print(f"Error parsing skill bundle JSON: {e}")
             return None
 
-        if not skill.strip() or not tdd_plan.strip() or Utils.empty(section_tests):
+        if not skill.strip() or Utils.empty(section_tests):
             print("Incomplete skill bundle returned")
             return None
 
-        return SkillBundleResult(skill=skill, tdd_plan=tdd_plan, section_tests=section_tests, success=True)
+        return SkillBundleResult(skill=skill, section_tests=section_tests, success=True)
 
     def skill_to_tdd_plan(self, skill_markdown: str, section_map: List[SectionMapEntry]) -> str|None:
         prompt = prompt_manager.skill_to_tdd_plan_prompt(skill_markdown, _format_section_map(section_map))
@@ -350,8 +351,8 @@ class LlmLib(ABC):
 
         return SectionTestsResult(section_tests=section_tests, success=True)
 
-    def judge_section_tests(self, skill_markdown: str, section_map: List[SectionMapEntry], section_tests: dict) -> AssertionJudgeResult|None:
-        prompt = prompt_manager.judge_section_tests_prompt(skill_markdown, _format_section_map(section_map), _format_section_tests(section_tests))
+    def judge_section_tests(self, seed: str, skill_markdown: str, section_map: List[SectionMapEntry], judge_items: List[dict]) -> AssertionJudgeResult|None:
+        prompt = prompt_manager.judge_section_tests_prompt(seed, skill_markdown, _format_section_map(section_map), _format_section_tests(judge_items))
         response_content = self.basic_prompt(prompt, response_format="json")
         if not isinstance(response_content, str):
             print("Error: Unexpected response format. Content type:", type(response_content))
@@ -359,10 +360,10 @@ class LlmLib(ABC):
 
         try:
             parsed = json.loads(response_content)
-            verdicts = {
-                section_id: [AssertionVerdict(**verdict) for verdict in section_verdicts]
-                for section_id, section_verdicts in parsed.get("verdicts", {}).items()
-            }
+            raw_verdicts = parsed.get("verdicts", [])
+            if not isinstance(raw_verdicts, list):
+                raise ValueError(f"verdicts must be a list, got {type(raw_verdicts).__name__}")
+            verdicts = [AssertionVerdict(**verdict) for verdict in raw_verdicts]
         except Exception as e:
             print(f"Error parsing assertion judge JSON: {e}")
             return None
