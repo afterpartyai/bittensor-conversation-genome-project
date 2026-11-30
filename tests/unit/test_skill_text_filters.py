@@ -23,7 +23,7 @@ def test_containment_handles_empty():
     assert containment(set(), {"a"}) == 0.0
 
 
-# Gamed assertions seen on mainnet (skill_task_gaming_investigation.md).
+# Low-quality assertion patterns that should never reach the judge.
 def test_prefilter_catches_restated_section_description():
     assert prefilter_reason(SECTION_DESCRIPTION, "d", SECTION_TEXTS) == "restates_section"
 
@@ -45,7 +45,6 @@ def test_prefilter_catches_boilerplate():
 
 
 def test_prefilter_catches_claims_about_the_document():
-    # Patterns seen on mainnet 2026-11-29, after the DONE:/SKIPPED: template disappeared.
     meta = [
         'The skill document contains sections titled "Executable Example Conversion", "Backend CI Wiring".',
         'The skill document contains the headings "Exception Intake and Classification", "Duty, Payment, and Customs Diagnosis".',

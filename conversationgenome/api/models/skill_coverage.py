@@ -27,9 +27,8 @@ class SectionTestsResult(BaseModel):
 
 class SkillBundleResult(BaseModel):
     skill: str
-    # No longer part of the miner output: validators never scored it, and
-    # gamed responses sent a constant string. Kept optional so older callers
-    # that still pass it don't break.
+    # No longer part of the miner output: validators never scored it. Kept
+    # optional so older callers that still pass it don't break.
     tdd_plan: str = ""
     section_tests: Dict[str, List[SectionTestCase]]
     success: bool

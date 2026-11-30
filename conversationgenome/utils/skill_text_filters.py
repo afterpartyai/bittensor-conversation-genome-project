@@ -1,12 +1,12 @@
 """
 Deterministic text checks for skill_coverage_evaluation responses.
 
-These run on the validator before any LLM or embedding call and catch the
-cheap gaming patterns seen on mainnet (see skill_task_gaming_investigation.md):
-tests whose assertion just restates the section map or its own description,
-process-bookkeeping boilerplate, claims about the skill document itself
-("the skill document contains sections titled ..."), and skills padded with copied section-map
-text or the validator's own test-embedding format.
+These run on the validator before any LLM or embedding call and filter out
+low-quality tests and copied text: assertions that just restate the section
+map or the test's own description, process-bookkeeping boilerplate, claims
+about the skill document itself ("the skill document contains sections
+titled ..."), and skill text copied from the section map or written in the
+validator's own test-embedding format.
 """
 
 import re

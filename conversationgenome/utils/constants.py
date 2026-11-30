@@ -59,8 +59,7 @@ SKILL_COVERAGE_PREFILTER = {
     "section_text_containment": 0.6,
     # Assertion restates the test's own description.
     "own_description_containment": 0.8,
-    # Process-bookkeeping boilerplate invented to be trivially "verifiable"
-    # against the miner's own document, regardless of the requested domain.
+    # Process-bookkeeping claims that say nothing about the requested domain.
     "boilerplate_patterns": [
         r"\b(?:DONE|SKIPPED):[A-Za-z0-9_]+",
         r"\bstatus[- ]string\b",
@@ -68,8 +67,7 @@ SKILL_COVERAGE_PREFILTER = {
         r"\binput presence\b.*\boutput recording\b",
     ],
     # Claims about the skill document itself (its headings, sections, what it
-    # "contains"/"defines") rather than about the requested behavior. Trivially
-    # true for the miner who wrote the document. Seen on mainnet 2026-11-29.
+    # "contains"/"defines") rather than about the requested behavior.
     "meta_claim_patterns": [
         r"\b(?:the\s+)?skill(?:\s+document)?\s+(?:contains|defines|states|specifies|includes|lists|describes|documents|says)\b",
         r"\bsections?\s+titled\b",
