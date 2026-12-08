@@ -27,6 +27,8 @@ from conversationgenome.task.SkillCoverageEvaluationTask import (
 )
 from conversationgenome.task_bundle.TaskBundle import TaskBundle
 from conversationgenome.utils.constants import PENALTIES
+from conversationgenome.utils.skill_text_filters import prefilter_reason
+from conversationgenome.utils.skill_text_filters import strip_copied_text
 from conversationgenome.utils.types import ForceStr
 
 # Hard per-section cap on how many submitted tests are embedded, judged, and
@@ -175,16 +177,22 @@ class SkillCoverageEvaluationTaskBundle(TaskBundle):
             section_id: tests[:PER_SECTION_TEST_CAP]
             for section_id, tests in section_tests.items()
         }
-        verdict_map = self._judge_section_tests(llml, skill_text, eligible_tests, evaluated_section_map)
+        verdict_map, verdict_sources = self._judge_section_tests(llml, skill_text, eligible_tests, evaluated_section_map)
 
         # Collect every embedding we need (skill text + each eligible test's
         # description+assertion) and fetch them all in one batched call instead
         # of one round trip per item.
+        #
+        # The skill is embedded with copied validator text removed (verbatim
+        # section-map descriptions, "Assertion:" lines): pasting those in used
+        # to max out skill coverage with no content of the miner's own. The
+        # judge still sees the skill exactly as submitted.
+        embedding_skill_text = strip_copied_text(skill_text, [section.description for section in self.input.data.section_map])
         embedding_slots = []  # ("skill", None, None) or ("test", section_id, idx)
         embedding_texts = []
-        if skill_text.strip():
+        if embedding_skill_text.strip():
             embedding_slots.append(("skill", None, None))
-            embedding_texts.append(skill_text)
+            embedding_texts.append(embedding_skill_text)
 
         for section_id, tests in section_tests.items():
             for idx, test in enumerate(tests):
@@ -225,7 +233,7 @@ class SkillCoverageEvaluationTaskBundle(TaskBundle):
                 if idx >= PER_SECTION_TEST_CAP:
                     section_test_vectors.append({
                         "name": name, "description": description, "assertion": assertion,
-                        "vector": None, "judged_correct": False,
+                        "vector": None, "judged_correct": False, "verdict_source": None,
                     })
                     continue
                 section_test_vectors.append({
@@ -233,7 +241,9 @@ class SkillCoverageEvaluationTaskBundle(TaskBundle):
                     "description": description,
                     "assertion": assertion,
                     "vector": test_vector_lookup.get((section_id, idx)),
-                    "judged_correct": verdict_map.get((section_id, name), False),
+                    "judged_correct": verdict_map.get((section_id, idx), False),
+                    # "prefilter:<reason>", "judge", or None (never judged)
+                    "verdict_source": verdict_sources.get((section_id, idx)),
                 })
             test_vectors[section_id] = section_test_vectors
         miner_result['test_vectors'] = test_vectors
@@ -262,59 +272,90 @@ class SkillCoverageEvaluationTaskBundle(TaskBundle):
             "assertion": clamp(test.get('assertion'), MAX_TEST_FIELD_CHARS),
         }
 
-    def _judge_section_tests(self, llml, skill_text: str, section_tests: dict, section_map: List[SectionMapEntry]) -> dict:
+    def _judge_section_tests(self, llml, skill_text: str, section_tests: dict, section_map: List[SectionMapEntry]) -> Tuple[dict, dict]:
         """
-        Runs the LLM-as-judge correctness pass and returns {(section_id, name): bool}.
+        Runs the correctness pass and returns two dicts keyed by
+        (section_id, index_within_section):
+          - verdicts: {key: bool}
+          - sources:  {key: "prefilter:<reason>" | "judge"}
+        Keys missing from `verdicts` mean "never judged" and get no credit.
+
+        Tests are keyed by position, and the judge sees validator-assigned ids
+        ("t0", "t1", ...), never the miner-supplied test name: names are
+        miner-controlled and need not be unique, and keying by name used to
+        let one verdict apply to every test sharing that name.
+
+        Before the LLM call, a deterministic pre-filter (see
+        utils/skill_text_filters.py) marks tests incorrect when the assertion
+        is empty, matches the process-bookkeeping boilerplate, or restates the
+        section map or the test's own description. Those never reach the judge.
 
         `section_tests` is expected to already be capped to PER_SECTION_TEST_CAP
         per section by the caller, and scoped to only the sections actually
-        being evaluated this round. Every test in it is judged, batched into a
-        single LLM call, up to MAX_JUDGED_TESTS total as a further backstop for
-        skills with many sections (tests past that backstop default to False via
-        the .get() fallback in format_results -- unverified gets no credit, same
-        as verified-wrong).
+        being evaluated this round. The remaining tests are judged in a single
+        LLM call, up to MAX_JUDGED_TESTS total as a further backstop for skills
+        with many sections (tests past that backstop default to False --
+        unverified gets no credit, same as verified-wrong).
 
         If the judge call itself fails or comes back with no verdicts (LLM
-        error, unparseable/empty JSON), we fail CLOSED -- every test in this
-        batch gets no credit, exactly like a test that was judged and found
-        incorrect. This used to fail open (trust everything) on the theory
-        that an infra outage shouldn't zero every miner's score, but a miner
-        fully controls the skill/assertion text that feeds this prompt, so
-        "the judge call didn't come back with valid verdicts" is also exactly
-        what a miner gets by successfully prompt-injecting the judge model (or
-        simply padding the input enough to blow the context window). Trusting
-        that outcome would hand out free correctness on demand, defeating the
-        entire point of this gate. A real infra outage still only costs
-        skill_coverage_evaluation responses a round of 0 credit -- the same
-        cost every other task type already pays when its scoring inputs are
-        unavailable -- rather than silently accepting unverified claims.
+        error, unparseable/empty JSON), we fail CLOSED -- every test sent to
+        the judge in this batch gets no credit, exactly like a test that was
+        judged and found incorrect. A miner fully controls the skill/assertion
+        text that feeds this prompt, so "the judge call didn't come back with
+        valid verdicts" is also exactly what a miner gets by successfully
+        prompt-injecting the judge model (or padding the input enough to blow
+        the context window). Trusting that outcome would hand out free
+        correctness on demand. A real infra outage still only costs
+        skill_coverage_evaluation responses a round of 0 credit.
         """
+        verdicts = {}
+        sources = {}
         if not section_tests or not skill_text.strip():
-            return {}
+            return verdicts, sources
 
-        capped = {}
-        remaining = MAX_JUDGED_TESTS
+        # Prefilter against the full section map the miner received, not only
+        # the scored sections: miners also borrow other sections' text.
+        section_texts = [f"{section.title}: {section.description}" for section in (self.input.data.section_map or [])]
+
+        judge_items = []
+        id_to_key = {}
         for section_id, tests in section_tests.items():
-            if remaining <= 0:
-                break
-            take = tests[:remaining]
-            if take:
-                capped[section_id] = take
-            remaining -= len(take)
+            for idx, test in enumerate(tests):
+                key = (section_id, idx)
+                reason = prefilter_reason(test.get('assertion', ''), test.get('description', ''), section_texts)
+                if reason:
+                    verdicts[key] = False
+                    sources[key] = f"prefilter:{reason}"
+                    continue
+                if len(judge_items) >= MAX_JUDGED_TESTS:
+                    continue
+                test_id = f"t{len(judge_items)}"
+                id_to_key[test_id] = key
+                judge_items.append({
+                    "id": test_id,
+                    "section_id": section_id,
+                    "name": test.get('name', ''),
+                    "description": test.get('description', ''),
+                    "assertion": test.get('assertion', ''),
+                })
 
-        if not capped:
-            return {}
+        if not judge_items:
+            return verdicts, sources
 
-        judge_result = llml.judge_section_tests(skill_text, section_map, capped)
+        judge_result = llml.judge_section_tests(self.input.data.seed or "", skill_text, section_map, judge_items)
         if not judge_result:
-            bt.logging.error("ERROR:9384723. Assertion judge call failed or returned no verdicts. Failing closed -- no test in this response is credited as correct.")
-            return {}
+            bt.logging.error("ERROR:9384723. Assertion judge call failed or returned no verdicts. Failing closed -- no judged test in this response is credited as correct.")
+            return verdicts, sources
 
-        return {
-            (section_id, verdict.name): verdict.correct
-            for section_id, verdicts in judge_result.verdicts.items()
-            for verdict in verdicts
-        }
+        for verdict in judge_result.verdicts:
+            key = id_to_key.get(verdict.id)
+            if key is None:
+                continue
+            # If the judge repeats an id, any false verdict wins.
+            verdicts[key] = verdicts.get(key, True) and bool(verdict.correct)
+            sources[key] = "judge"
+
+        return verdicts, sources
 
     async def evaluate(self, miner_responses):
         evaluator = SkillCoverageScoringMechanism()

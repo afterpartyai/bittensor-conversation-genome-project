@@ -135,7 +135,7 @@ async def test_forward_roundtrip_with_real_miner_and_minerlib(monkeypatch, valid
     # which one this round actually got. Tag-based task types (conversation
     # tagging, webpage metadata, survey, skill generation, named entities) all
     # share the same {tags, vectors, original_tags} miner_result shape;
-    # skill_coverage_evaluation is structurally different (skill/TDD plan/
+    # skill_coverage_evaluation is structurally different (skill +
     # per-section tests, not tags), so it needs its own assertions instead of
     # being forced through the tag-shaped checks below.
     tag_required_keys = {
@@ -145,7 +145,6 @@ async def test_forward_roundtrip_with_real_miner_and_minerlib(monkeypatch, valid
     }
     skill_coverage_required_keys = {
         'skill',
-        'tdd_plan',
         'section_tests',
     }
 
@@ -156,7 +155,6 @@ async def test_forward_roundtrip_with_real_miner_and_minerlib(monkeypatch, valid
                 assert skill_coverage_required_keys.issubset(item.keys())
 
                 assert isinstance(item["skill"], str)
-                assert isinstance(item["tdd_plan"], str)
 
                 section_tests = item["section_tests"]
                 assert isinstance(section_tests, dict)

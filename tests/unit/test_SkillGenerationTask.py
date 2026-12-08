@@ -47,20 +47,35 @@ async def test_mine_returns_tags_and_vectors():
     skill_result.tags = ["docx", "parsing"]
     mock_llml.skill_to_metadata = Mock(return_value=skill_result)
 
+    with patch("conversationgenome.task.SkillGenerationTask.get_llm_backend", return_value=mock_llml):
+        result = await task.mine()
+
+    assert result["tags"] == ["docx", "parsing"]
+    assert result["vectors"] is None
+    mock_llml.skill_to_metadata.assert_called_once_with(
+        "# Parse .docx\n\nInstructions to parse docx files.", generateEmbeddings=False, input_categories=None
+    )
+    # A single skill has a single tag set: nothing to combine (the combine
+    # prompt is for named entities and distorts skill tags).
+    mock_llml.combine_metadata_tags.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_mine_combines_multiple_tag_sets():
+    task = _make_task([(0, "part one"), (1, "part two")])
+
+    mock_llml = MagicMock()
+    mock_llml.skill_to_metadata = Mock(side_effect=[Mock(tags=["a"]), Mock(tags=["b"])])
     combined_result = Mock()
-    combined_result.tags = ["docx", "parsing"]
-    combined_result.vectors = {"docx": [0.1], "parsing": [0.2]}
+    combined_result.tags = ["a", "b"]
+    combined_result.vectors = None
     mock_llml.combine_metadata_tags = Mock(return_value=combined_result)
 
     with patch("conversationgenome.task.SkillGenerationTask.get_llm_backend", return_value=mock_llml):
         result = await task.mine()
 
-    assert result["tags"] == ["docx", "parsing"]
-    assert result["vectors"] == {"docx": [0.1], "parsing": [0.2]}
-    mock_llml.skill_to_metadata.assert_called_once_with(
-        "# Parse .docx\n\nInstructions to parse docx files.", generateEmbeddings=False, input_categories=None
-    )
-    mock_llml.combine_metadata_tags.assert_called_once_with([["docx", "parsing"]], generateEmbeddings=False)
+    assert result["tags"] == ["a", "b"]
+    mock_llml.combine_metadata_tags.assert_called_once_with([["a"], ["b"]], generateEmbeddings=False)
 
 
 @pytest.mark.asyncio

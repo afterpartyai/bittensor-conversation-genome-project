@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from typing import List
 from typing import Literal
@@ -28,6 +29,7 @@ from conversationgenome.task.SkillGenerationTask import (
     SkillGenerationTask,
 )
 from conversationgenome.task_bundle.TaskBundle import TaskBundle
+from conversationgenome.utils.constants import COMPOUND_TAG_SPLIT_PATTERN
 from conversationgenome.utils.types import ForceStr
 from conversationgenome.utils.Utils import Utils
 
@@ -115,7 +117,42 @@ class SkillGenerationTaskBundle(TaskBundle):
         llml = get_llm_backend()
         miner_result['tags'] = llml.validate_tag_set(tags=miner_result['original_tags'])
         miner_result['vectors'] = await self._get_vector_embeddings_set(llml=llml, tags=miner_result['tags'])
+        miner_result['compound_part_vectors'] = self._get_compound_part_vectors(llml, miner_result['tags'])
         return miner_result
+
+    @staticmethod
+    def split_compound_tag(tag: str) -> List[str]:
+        """
+        "model monitoring and data sampling" -> ["model monitoring", "data sampling"].
+        Returns [] for a tag that isn't a compound of at least two real parts.
+        """
+        if not isinstance(tag, str):
+            return []
+        parts = [part.strip() for part in re.split(COMPOUND_TAG_SPLIT_PATTERN, tag) if part and part.strip()]
+        if len(parts) < 2 or any(len(part) < 3 for part in parts):
+            return []
+        return parts
+
+    def _get_compound_part_vectors(self, llml: LlmLib, tags) -> dict:
+        """
+        Embeds each part of every compound tag, so scoring can score the tag
+        as its weakest part. A tag mixing two ground-truth concepts otherwise
+        embeds near their centroid and outscores either concept alone.
+        """
+        compound_parts = {tag: self.split_compound_tag(tag) for tag in (tags or [])}
+        compound_parts = {tag: parts for tag, parts in compound_parts.items() if parts}
+        if not compound_parts:
+            return {}
+
+        texts = [part for parts in compound_parts.values() for part in parts]
+        vectors = llml.get_vector_embeddings_batch(texts)
+
+        result = {}
+        position = 0
+        for tag, parts in compound_parts.items():
+            result[tag] = [vectors[position + i] if position + i < len(vectors) else None for i in range(len(parts))]
+            position += len(parts)
+        return result
 
     async def evaluate(self, miner_responses):
         evaluator = GroundTruthTagSimilarityScoringMechanism()
@@ -155,13 +192,15 @@ class SkillGenerationTaskBundle(TaskBundle):
 
         # Max 1000 characters from the skill markdown
         skill_markdown = parsed_json['skill_markdown'][:1000]
-        skill_metadata = llml.skill_to_metadata(skill_markdown, input_categories=self.input.input_categories)
-        tags = [skill_metadata.tags]
 
         # Rewrite input data to the plain skill markdown for the miner window
         self.input.data.lines = [(0, skill_markdown)]
 
-        result: RawMetadata = llml.combine_metadata_tags(tags, generateEmbeddings=True)
+        # The ground truth is the single skill tag set, embedded directly.
+        # It used to go through combine_metadata_tags, whose prompt is for
+        # merging *named entity* sets (people, organizations, laws...) and
+        # only distorted a single set of skill tags.
+        result: RawMetadata = llml.skill_to_metadata(skill_markdown, generateEmbeddings=True, input_categories=self.input.input_categories)
 
         if not result:
             bt.logging.error(f"ERROR:2873226353. No metadata returned. Aborting.")

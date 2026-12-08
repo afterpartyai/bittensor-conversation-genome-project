@@ -51,6 +51,7 @@ class SkillCoverageScoringMechanism(ScoringMechanism):
     (populated at TaskBundle.setup()).
     """
 
+    name: ClassVar[str] = "skill_coverage_scoring"
     min_tests: int = 3
     top_k_per_section: ClassVar[int] = 2
     duplicate_test_similarity_threshold: float = PENALTIES["near_duplicate_tests"]["threshold"]
@@ -100,7 +101,17 @@ class SkillCoverageScoringMechanism(ScoringMechanism):
         miner_result = miner_response[0]
         test_vectors = miner_result.get('test_vectors') if miner_result else None
         if not self._has_enough_tests(miner_result, test_vectors, idx):
-            return {"uuid": uuid, "hotkey": hotkey, "adjustedScore": 0.0, "final_miner_score": 0.0}
+            # A real (if bad) outcome, not a scoring failure: report it.
+            return {
+                "uuid": uuid,
+                "hotkey": hotkey,
+                "adjustedScore": 0.0,
+                "final_miner_score": 0.0,
+                "scored": True,
+                "scoring_mechanism": self.name,
+                "penalties": [],
+                "components": self._components(test_vectors, {}, 0.0, 0.0),
+            }
 
         try:
             section_scores = self._score_sections(section_vectors, test_vectors)
@@ -116,11 +127,13 @@ class SkillCoverageScoringMechanism(ScoringMechanism):
         total_tests = sum(len(tests) for tests in (test_vectors or {}).values())
         sections_addressed = len([s for s in section_scores.values() if s > 0])
 
+        applied_penalties = []
         final_miner_score = self._calculate_penalty(
             adjusted_score,
             total_tests=total_tests,
             sections_addressed=sections_addressed,
             test_vectors=test_vectors,
+            applied=applied_penalties,
         )
 
         bt.logging.debug(
@@ -136,6 +149,23 @@ class SkillCoverageScoringMechanism(ScoringMechanism):
             "skill_coverage": Utils.safe_value(skill_coverage),
             "adjustedScore": Utils.safe_value(adjusted_score),
             "final_miner_score": Utils.safe_value(final_miner_score),
+            "scored": True,
+            "scoring_mechanism": self.name,
+            "penalties": applied_penalties,
+            "components": self._components(test_vectors, section_scores, section_coverage, skill_coverage),
+        }
+
+    def _components(self, test_vectors, section_scores, section_coverage, skill_coverage):
+        """Per-response numbers reported to the API alongside the score."""
+        all_tests = [test for tests in (test_vectors or {}).values() for test in tests]
+        return {
+            "section_coverage": Utils.safe_value(section_coverage),
+            "skill_coverage": Utils.safe_value(skill_coverage),
+            "section_scores": {section_id: Utils.safe_value(score) for section_id, score in (section_scores or {}).items()},
+            "tests_total": len(all_tests),
+            # Tests that got a verdict, from the judge or the deterministic pre-filter.
+            "tests_judged": sum(1 for test in all_tests if test.get('verdict_source')),
+            "tests_judged_correct": sum(1 for test in all_tests if test.get('judged_correct')),
         }
 
     def _has_enough_tests(self, miner_result, test_vectors, idx):
@@ -191,22 +221,30 @@ class SkillCoverageScoringMechanism(ScoringMechanism):
             + (self.scoring_factors['skill_coverage'] * skill_coverage)
         )
 
-    def _calculate_penalty(self, score, total_tests, sections_addressed, test_vectors):
+    def _calculate_penalty(self, score, total_tests, sections_addressed, test_vectors, applied=None):
+        """
+        Returns the score after penalties. When `applied` is a list, the
+        PENALTIES keys that were applied are appended to it.
+        """
+        applied = applied if applied is not None else []
         final_score = score
 
         # No section was addressed at all. Zero out.
         if sections_addressed == 0:
             bt.logging.debug("!!PENALTY: no sections addressed")
-            return 0.0
+            applied.append("no_sections_addressed")
+            return score * PENALTIES["no_sections_addressed"]["penalty"]
 
         # Very few tests overall. Penalize.
         if total_tests < PENALTIES["too_few_tests"]["threshold"]:
             bt.logging.debug(f"!!PENALTY: < {PENALTIES['too_few_tests']['threshold']} total tests")
+            applied.append("too_few_tests")
             final_score *= PENALTIES["too_few_tests"]["penalty"]
 
         # Near-duplicate/stuffed tests. Penalize.
         if self._has_near_duplicate_tests(test_vectors):
             bt.logging.debug("!!PENALTY: near-duplicate tests detected")
+            applied.append("near_duplicate_tests")
             final_score *= PENALTIES["near_duplicate_tests"]["penalty"]
 
         # Most submitted tests failed the correctness judge. This is on top of
@@ -217,6 +255,7 @@ class SkillCoverageScoringMechanism(ScoringMechanism):
         accuracy = self._judged_accuracy(test_vectors, total_tests)
         if accuracy < PENALTIES["low_assertion_accuracy"]["threshold"]:
             bt.logging.debug(f"!!PENALTY: low judged-assertion accuracy ({accuracy:.2f})")
+            applied.append("low_assertion_accuracy")
             final_score *= PENALTIES["low_assertion_accuracy"]["penalty"]
 
         # A section was flooded with more tests than PER_SECTION_TEST_CAP. The
@@ -226,6 +265,7 @@ class SkillCoverageScoringMechanism(ScoringMechanism):
         # downside instead of being a free-to-try strategy.
         if self._has_flooded_section(test_vectors):
             bt.logging.debug(f"!!PENALTY: a section exceeded the {PENALTIES['test_flooding']['threshold']}-test cap")
+            applied.append("test_flooding")
             final_score *= PENALTIES["test_flooding"]["penalty"]
 
         return final_score

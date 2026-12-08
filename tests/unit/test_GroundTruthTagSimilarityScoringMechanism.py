@@ -261,7 +261,7 @@ async def test_calc_scores_respects_max_scored_tags(monkeypatch):
     )
 
     # Should only score up to max_scored_tags
-    assert len(scores) <= scoring_mechanism.max_scored_tags + 1  # +1 because of idx > max_scored_tags break
+    assert len(scores) == scoring_mechanism.max_scored_tags
     assert all(isinstance(s, (int, float, np.float64)) for s in scores)
 
 
@@ -336,3 +336,71 @@ async def test_calculate_penalty_unique_tags_less_than_3():
     score = await mechanism._calculate_penalty(base_score, num_tags=5, num_unique_tags=2, min_score=0.5, max_score=0.5)
     expected = base_score * PENALTIES["num_unique_tags"]["less_than_3"]["penalty"]
     assert score == expected or pytest.approx(score) == expected
+
+
+# ─── score reporting and compound tags ───────────────────────────────────
+@pytest.mark.asyncio
+async def test_evaluate_reports_penalties_and_components(monkeypatch):
+    monkeypatch.setattr("conversationgenome.scoring_mechanism.GroundTruthTagSimilarityScoringMechanism.bt.logging", DummyLogging)
+    gt_vectors = {'tag1': {'vectors': np.array([1.0, 0.0])}, 'tag2': {'vectors': np.array([0.0, 1.0])}}
+    task_bundle = DummyTaskBundle(DummyMetadata(['tag1', 'tag2'], gt_vectors))
+    # All three tags are in the ground truth: no unique tags.
+    miner_result = {
+        'tags': ['tag1', 'tag2', 'tag1 x'],
+        'vectors': {
+            'tag1': {'vectors': np.array([1.0, 0.0])},
+            'tag2': {'vectors': np.array([0.0, 1.0])},
+            'tag1 x': {'vectors': np.array([1.0, 0.0])},
+        },
+    }
+
+    final_scores, _ = await GroundTruthTagSimilarityScoringMechanism().evaluate(task_bundle, [DummyResponse([miner_result], DummyAxon('u', 'hk'))])
+    entry = final_scores[0]
+
+    assert entry["scored"] is True
+    assert entry["scoring_mechanism"] == "ground_truth_tag_similarity_scoring"
+    assert entry["penalties"] == ["num_unique_tags"]
+    assert entry["components"]["num_tags"] == 3
+    assert entry["components"]["num_unique_tags"] == 1
+    assert set(entry["components"]) == {"top_3_mean", "median_score", "mean_score", "max_score", "num_tags", "num_unique_tags"}
+
+
+@pytest.mark.asyncio
+async def test_calc_scores_compound_tag_scores_as_weakest_part(monkeypatch):
+    monkeypatch.setattr("conversationgenome.scoring_mechanism.GroundTruthTagSimilarityScoringMechanism.bt.logging", DummyLogging)
+    metadata = DummyMetadata(['a', 'b'], {})
+    neighborhood = np.array([1.0, 1.0])
+    mechanism = GroundTruthTagSimilarityScoringMechanism()
+
+    # The compound tag embeds right on the centroid (cosine 1.0), but its
+    # parts each sit on one axis (cosine ~0.707 each).
+    miner_result = {
+        'tags': ['a and b'],
+        'vectors': {'a and b': {'vectors': np.array([1.0, 1.0])}},
+        'compound_part_vectors': {'a and b': [[1.0, 0.0], [0.0, 1.0]]},
+    }
+    scores, _, _, _ = await mechanism._calc_scores(metadata, neighborhood, miner_result)
+    assert scores[0] == pytest.approx(np.sqrt(0.5))
+
+    # Without part vectors the same tag scores the full centroid similarity.
+    del miner_result['compound_part_vectors']
+    scores, _, _, _ = await mechanism._calc_scores(metadata, neighborhood, miner_result)
+    assert scores[0] == pytest.approx(1.0)
+
+
+@pytest.mark.asyncio
+async def test_calc_scores_scores_first_tags_in_miner_order(monkeypatch):
+    monkeypatch.setattr("conversationgenome.scoring_mechanism.GroundTruthTagSimilarityScoringMechanism.bt.logging", DummyLogging)
+    monkeypatch.setattr(GroundTruthTagSimilarityScoringMechanism, "max_scored_tags", 2)
+    metadata = DummyMetadata([], {})
+    miner_result = {
+        'tags': ['good', 'good', 'ok', 'bad'],
+        'vectors': {
+            'good': {'vectors': np.array([1.0, 0.0])},
+            'ok': {'vectors': np.array([1.0, 1.0])},
+            'bad': {'vectors': np.array([0.0, 1.0])},
+        },
+    }
+    scores, _, _, _ = await GroundTruthTagSimilarityScoringMechanism()._calc_scores(metadata, np.array([1.0, 0.0]), miner_result)
+    # Duplicates collapse, then the first 2 distinct tags in order are scored.
+    assert scores == [pytest.approx(1.0), pytest.approx(np.sqrt(0.5))]

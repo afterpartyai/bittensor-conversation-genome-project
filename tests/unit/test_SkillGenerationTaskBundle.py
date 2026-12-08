@@ -116,14 +116,10 @@ async def test_generate_metadata_calls_llm_and_sets_metadata():
         mock_llm = Mock()
 
         skill_result = Mock()
+        skill_result.success = True
         skill_result.tags = ["docx", "parsing"]
+        skill_result.vectors = {"docx": {"vectors": [0.1]}}
         mock_llm.skill_to_metadata.return_value = skill_result
-
-        combine_result = Mock()
-        combine_result.success = True
-        combine_result.tags = ["docx", "parsing"]
-        combine_result.vectors = {"docx": {"vectors": [0.1]}}
-        mock_llm.combine_metadata_tags.return_value = combine_result
 
         mock_llm_factory.return_value = mock_llm
 
@@ -132,9 +128,10 @@ async def test_generate_metadata_calls_llm_and_sets_metadata():
         assert bundle.input.metadata.tags == ["docx", "parsing"]
         assert bundle.input.metadata.vectors == {"docx": {"vectors": [0.1]}}
 
-        # skill_markdown is tagged; seed is ignored
-        mock_llm.skill_to_metadata.assert_called_once_with("# Parse docx\n\nInstructions.", input_categories=None)
-        mock_llm.combine_metadata_tags.assert_called_once_with([["docx", "parsing"]], generateEmbeddings=True)
+        # skill_markdown is tagged and embedded directly; seed is ignored,
+        # and the named-entity combine prompt is no longer involved.
+        mock_llm.skill_to_metadata.assert_called_once_with("# Parse docx\n\nInstructions.", generateEmbeddings=True, input_categories=None)
+        mock_llm.combine_metadata_tags.assert_not_called()
 
         # input lines rewritten to the plain skill markdown for the miner window
         assert bundle.input.data.lines == [(0, "# Parse docx\n\nInstructions.")]
@@ -148,12 +145,9 @@ async def test_generate_metadata_handles_failure():
     with patch('conversationgenome.task_bundle.SkillGenerationTaskBundle.get_llm_backend') as mock_llm_factory:
         mock_llm = Mock()
         skill_result = Mock()
+        skill_result.success = False
         skill_result.tags = ["md"]
         mock_llm.skill_to_metadata.return_value = skill_result
-
-        combine_result = Mock()
-        combine_result.success = False
-        mock_llm.combine_metadata_tags.return_value = combine_result
 
         mock_llm_factory.return_value = mock_llm
 
@@ -169,10 +163,7 @@ async def test_generate_metadata_handles_no_result():
     bundle.input.metadata = None
     with patch('conversationgenome.task_bundle.SkillGenerationTaskBundle.get_llm_backend') as mock_llm_factory:
         mock_llm = Mock()
-        skill_result = Mock()
-        skill_result.tags = ["md"]
-        mock_llm.skill_to_metadata.return_value = skill_result
-        mock_llm.combine_metadata_tags.return_value = None
+        mock_llm.skill_to_metadata.return_value = None
 
         mock_llm_factory.return_value = mock_llm
 
@@ -188,3 +179,28 @@ async def test_get_vector_embeddings_set_calls_llm():
     mock_llm.get_vector_embeddings_set.return_value = {"tag": [0.1]}
     result = await bundle._get_vector_embeddings_set(llml=mock_llm, tags=["tag"])
     assert result == {"tag": [0.1]}
+
+
+def test_split_compound_tag():
+    split = SkillGenerationTaskBundle.split_compound_tag
+    assert split("model monitoring and data sampling") == ["model monitoring", "data sampling"]
+    assert split("wealth segmentation & marketing") == ["wealth segmentation", "marketing"]
+    assert split("search and") == []  # not two real parts
+    assert split("docx parsing") == []
+    assert split("r and d") == []  # parts too short to be concepts
+
+
+@pytest.mark.asyncio
+async def test_format_results_embeds_compound_tag_parts():
+    bundle = DummyData.skill_generation_task_bundle()
+    with patch('conversationgenome.task_bundle.SkillGenerationTaskBundle.get_llm_backend') as mock_llm_factory:
+        mock_llm = Mock()
+        mock_llm.validate_tag_set.return_value = ["docx parsing", "model monitoring and data sampling"]
+        mock_llm.get_vector_embeddings_set.return_value = {}
+        mock_llm.get_vector_embeddings_batch.return_value = [[0.1], [0.2]]
+        mock_llm_factory.return_value = mock_llm
+
+        result = await bundle.format_results({"tags": ["x"]})
+
+    mock_llm.get_vector_embeddings_batch.assert_called_once_with(["model monitoring", "data sampling"])
+    assert result["compound_part_vectors"] == {"model monitoring and data sampling": [[0.1], [0.2]]}
