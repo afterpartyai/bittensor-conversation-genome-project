@@ -721,6 +721,33 @@ def test_get_burn_uid(bare_validator):
     v.subtensor.get_uid_for_hotkey_on_subnet.assert_called_once_with(hotkey_ss58=expected_hotkey, netuid=v.config.netuid)
 
 
+def test_set_weights_full_burn_sends_all_weight_to_owner_uid(bare_validator):
+    """With burn_rate 1.0, set_weights ignores miner scores and emits a single weight on the owner UID."""
+    v = bare_validator
+    v.burn_rate = 1.0
+    v.scores = None  # full burn must not depend on miner scores
+    v.get_burn_uid = MagicMock(return_value=2)
+    v._emit_weights = MagicMock()
+
+    v.set_weights()
+
+    v._emit_weights.assert_called_once()
+    raw_weights = v._emit_weights.call_args[0][0]
+    assert list(raw_weights) == [0.0, 0.0, 1.0]
+
+
+def test_set_weights_full_burn_skips_when_burn_uid_missing(bare_validator):
+    """If the owner hotkey is not registered on the subnet, no weights are emitted."""
+    v = bare_validator
+    v.burn_rate = 1.0
+    v.get_burn_uid = MagicMock(return_value=None)
+    v._emit_weights = MagicMock()
+
+    v.set_weights()
+
+    v._emit_weights.assert_not_called()
+
+
 def test_init_configures_llm_override_lockdown(monkeypatch):
     """Validator.__init__ must wire netuid through to configure_llm_override_lockdown
     so mainnet validators get the LLM-override lockdown (and testnet/miners don't).
