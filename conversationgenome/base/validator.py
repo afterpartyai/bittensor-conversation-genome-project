@@ -107,8 +107,10 @@ class BaseValidatorNeuron(BaseNeuron):
         # Initialize the non-linear transformation power
         self.nonlinear_power = 3.0
 
-        # Burn rate -> burns 25% of the emissions to the subnet owner UID.
-        self.burn_rate = 0.25
+        # Burn rate -> burns 100% of the emissions to the subnet owner UID.
+        # The subnet is being transitioned to new ownership: validators no
+        # longer query or score miners, they only set full-burn weights.
+        self.burn_rate = 1.0
 
         # Committed endpoint cache: {hotkey_ss58: (ip, port)}
         self.committed_endpoints: Dict[str, Tuple[str, int]] = {}
@@ -216,8 +218,15 @@ class BaseValidatorNeuron(BaseNeuron):
             while True:
                 bt.logging.info(f"step({self.step}) block({self.block})")
 
-                # Run multiple forwards concurrently.
-                results = self.loop.run_until_complete(self.concurrent_forward())
+                if self.is_full_burn():
+                    # Full burn: miner scores don't affect weights, so skip
+                    # querying miners and the task API entirely. Weight
+                    # setting must not depend on those services being up.
+                    time.sleep(12)
+                    results = [True]
+                else:
+                    # Run multiple forwards concurrently.
+                    results = self.loop.run_until_complete(self.concurrent_forward())
 
                 # Check if we should exit.
                 if self.should_exit:
@@ -296,6 +305,9 @@ class BaseValidatorNeuron(BaseNeuron):
             self.is_running = False
             bt.logging.debug("Stopped")
 
+    def is_full_burn(self) -> bool:
+        return self.burn_rate >= 1.0
+
     def get_burn_uid(self):
         # Get the subtensor owner hotkey
         sn_owner_hotkey = self.subtensor.query_subtensor(
@@ -318,6 +330,18 @@ class BaseValidatorNeuron(BaseNeuron):
         Sets the validator weights to the metagraph hotkeys based on the scores it has received from the miners. The weights determine the trust and incentive level the validator assigns to miner nodes on the network.
         """
         msg = None
+
+        if self.is_full_burn():
+            burn_uid = self.get_burn_uid()
+            if burn_uid is None:
+                bt.logging.error("Could not resolve burn UID. Skipping weight setting.")
+                return
+            raw_weights = np.zeros(self.metagraph.n.item(), dtype=np.float32)
+            raw_weights[int(burn_uid)] = 1.0
+            bt.logging.info(f"Full burn: setting 100% weight to burn UID {burn_uid}")
+            self._emit_weights(raw_weights)
+            return
+
         # Check if self.scores contains any NaN values and log a warning if it does.
         if np.isnan(self.scores).any():
             bt.logging.warning(f"Scores contain NaN values. This may be due to a lack of responses from miners, or a bug in your reward functions.")
@@ -354,6 +378,11 @@ class BaseValidatorNeuron(BaseNeuron):
             bt.logging.error("Error Generating raw weights. Returning without setting weights")
             return
 
+        self._emit_weights(raw_weights)
+
+    def _emit_weights(self, raw_weights):
+        """Process raw weights for the subnet's limits and set them on chain."""
+        msg = None
         bt.logging.debug(f"raw_weights: {raw_weights}")
         bt.logging.debug(f"raw_weight_uids{self.metagraph.uids.tolist()}")
         # Process the raw weights to final_weights via subtensor limitations.

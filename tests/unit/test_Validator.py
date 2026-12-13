@@ -721,6 +721,74 @@ def test_get_burn_uid(bare_validator):
     v.subtensor.get_uid_for_hotkey_on_subnet.assert_called_once_with(hotkey_ss58=expected_hotkey, netuid=v.config.netuid)
 
 
+def test_set_weights_full_burn_sends_all_weight_to_owner_uid(bare_validator):
+    """With burn_rate 1.0, set_weights ignores miner scores and emits a single weight on the owner UID."""
+    v = bare_validator
+    v.burn_rate = 1.0
+    v.scores = None  # full burn must not depend on miner scores
+    v.get_burn_uid = MagicMock(return_value=2)
+    v._emit_weights = MagicMock()
+
+    v.set_weights()
+
+    v._emit_weights.assert_called_once()
+    raw_weights = v._emit_weights.call_args[0][0]
+    assert list(raw_weights) == [0.0, 0.0, 1.0]
+
+
+def test_set_weights_full_burn_skips_when_burn_uid_missing(bare_validator):
+    """If the owner hotkey is not registered on the subnet, no weights are emitted."""
+    v = bare_validator
+    v.burn_rate = 1.0
+    v.get_burn_uid = MagicMock(return_value=None)
+    v._emit_weights = MagicMock()
+
+    v.set_weights()
+
+    v._emit_weights.assert_not_called()
+
+
+def test_run_full_burn_never_contacts_task_api_or_miners(bare_validator, monkeypatch):
+    """In full burn the main loop must keep syncing/setting weights with the task API
+    unreachable: forward() is never called and no HTTP request is attempted."""
+    import requests
+    import conversationgenome.base.validator as base_validator_module
+    from conversationgenome.validator.ValidatorLib import ValidatorLib
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("network call attempted in full burn mode")
+
+    monkeypatch.setattr(requests, "request", no_network)
+    monkeypatch.setattr(requests, "get", no_network)
+    monkeypatch.setattr(requests, "post", no_network)
+    monkeypatch.setattr(requests, "put", no_network)
+    monkeypatch.setattr(ValidatorLib, "__init__", no_network)
+    monkeypatch.setattr(base_validator_module.time, "sleep", lambda s: None)
+
+    v = bare_validator
+    v.burn_rate = 1.0
+    v.step = 0
+    v.should_exit = False
+    v.concurrent_forward = MagicMock(side_effect=AssertionError("forward called in full burn mode"))
+    v.subtensor = MagicMock()
+    v.subtensor.get_current_block.return_value = 100
+
+    sync_calls = []
+
+    def fake_sync():
+        sync_calls.append(v.step)
+        if len(sync_calls) >= 3:
+            v.should_exit = True
+
+    v.sync = fake_sync
+
+    v.run()
+
+    # One startup sync plus one per loop iteration until exit was requested.
+    assert sync_calls == [0, 0, 1]
+    v.concurrent_forward.assert_not_called()
+
+
 def test_init_configures_llm_override_lockdown(monkeypatch):
     """Validator.__init__ must wire netuid through to configure_llm_override_lockdown
     so mainnet validators get the LLM-override lockdown (and testnet/miners don't).
